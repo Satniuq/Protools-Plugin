@@ -139,14 +139,14 @@ Os dois WAV foram exportados pelo Pro Tools para a mesma saída, a 48 kHz e 24 b
 
 O controlo está calibrado para uma pista de áudio no primeiro fader HUI. A medição do Master Fader dá o loudness da soma. Para escolher intervenções numa sessão com várias pistas, são necessárias medições por fonte e critérios de mistura definidos com o Koe.
 
-## Prévia de nivelamento de voz com teto de loudness
+## Prévia de nivelamento de voz com alvo integrado
 
-`loudness/voice_ride.py` analisa uma faixa de voz mono ou estéreo a 48 kHz com o FFmpeg. Interpreta −23 LUFS como teto momentâneo em janelas de 400 ms. Usa os níveis das passagens vizinhas para recuperar parte do volume das frases mais baixas, antecipa a redução antes das mais fortes e interpola o ganho ao longo do áudio. O ajuste de subida fica suspenso abaixo do limiar de voz. O ganho está limitado a ±6 dB, com subida até 2 dB/s e descida até 4 dB/s.
+`loudness/voice_ride.py` analisa uma faixa de voz mono ou estéreo a 48 kHz com o FFmpeg. Usa a mediana das passagens com voz como referência para levantar gradualmente as frases mais baixas e atenuar as mais fortes. Mantém o ganho abaixo do limiar de voz. O ganho está limitado a ±6 dB, com subida até 2 dB/s e descida até 4 dB/s.
 
 ```powershell
-python .\loudness\voice_ride.py '.\Teste Voz\Antes.wav' '.\Teste Voz\Voz nivelada.wav' --ceiling -23
+python .\loudness\voice_ride.py '.\Teste Voz\Antes.wav' '.\Teste Voz\Voz nivelada -23 integrado.wav' --target -23
 ```
 
-A prévia guarda um WAV e um CSV com a curva de ganho. Antes de guardar, mede o WAV renderizado em janelas desfasadas de 10 ms e verifica o teto de loudness e o limite de −1 dBTP. A aplicação desta curva ao fader nativo é a próxima etapa de integração com o Pro Tools.
+A prévia ajusta a curva inteira a partir de novas medições do WAV renderizado. Guarda o WAV e a curva em CSV quando o desvio em relação ao alvo integrado fica até 0,05 LU e o true peak respeita −1 dBTP. As passagens individuais podem ultrapassar o alvo integrado. A escrita da curva deste perfil no fader nativo ainda está por validar.
 
-Nos 90 segundos da entrevista, o máximo momentâneo baixou de **−18,11 para −23,34 LUFS** e o ganho variou de **−5,67 a +1,97 dB**. O integrado da prévia ficou em **−27,00 LUFS**.
+Nos 90 segundos da entrevista, o integrado passou de **−25,52 para −23,00 LUFS** e a gama de loudness passou de **4,49 para 3,39 LU**. O ganho variou entre **+0,36 e +6,00 dB** e o true peak da prévia ficou em **−3,53 dBTP**.
