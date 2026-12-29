@@ -18,8 +18,8 @@ STEP_SAMPLES = round(STEP * SAMPLE_RATE)
 WINDOW_STEPS = 4
 MIN_GAIN = -6.0
 MAX_GAIN = 6.0
-RISE_PER_STEP = 2.0 * STEP
-FALL_PER_STEP = 4.0 * STEP
+RISE_PER_STEP = 1.0 * STEP
+FALL_PER_STEP = 2.0 * STEP
 VOICE_GATE = -43.0
 INTEGRATED_TOLERANCE = 0.05
 TRUE_PEAK_CEILING = -1.0
@@ -70,9 +70,9 @@ def plan_gain(momentary):
             neighbours = momentary[max(0, index - 2):index + 7]
             local = statistics.median(value for value in neighbours if value > VOICE_GATE)
             error = reference - local
-            # Keep some of the difference between phrases and ignore small changes.
-            correction = 0.65 * math.copysign(max(0.0, abs(error) - 0.75), error)
-            target = max(-3.5, min(3.5, correction))
+            # Keep most of the difference between phrases and ignore small changes.
+            correction = 0.35 * math.copysign(max(0.0, abs(error) - 1.0), error)
+            target = max(-2.0, min(2.0, correction))
             change = 0.22 * (target - gain)
             gain += max(-FALL_PER_STEP, min(RISE_PER_STEP, change))
         desired.append(gain)

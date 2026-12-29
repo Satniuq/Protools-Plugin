@@ -141,12 +141,12 @@ O controlo está calibrado para uma pista de áudio no primeiro fader HUI. A med
 
 ## Prévia de nivelamento de voz com alvo integrado
 
-`loudness/voice_ride.py` analisa uma faixa de voz mono ou estéreo a 48 kHz com o FFmpeg. Usa a mediana das passagens com voz como referência para levantar gradualmente as frases mais baixas e atenuar as mais fortes. Mantém o ganho abaixo do limiar de voz. O ganho está limitado a ±6 dB, com subida até 2 dB/s e descida até 4 dB/s.
+`loudness/voice_ride.py` analisa uma faixa de voz mono ou estéreo a 48 kHz com o FFmpeg. Usa a mediana das passagens com voz como referência e corrige 35% da diferença que excede 1 dB, com ajuste local até ±2 dB. Mantém o ganho abaixo do limiar de voz. O ganho total está limitado a ±6 dB, com subida até 1 dB/s e descida até 2 dB/s.
 
 ```powershell
-python .\loudness\voice_ride.py '.\Teste Voz\Antes.wav' '.\Teste Voz\Voz nivelada -23 integrado.wav' --target -23
+python .\loudness\voice_ride.py '.\Teste Voz\Antes.wav' '.\Teste Voz\Voz nivelada -23 suave.wav' --target -23
 ```
 
 A prévia ajusta a curva inteira a partir de novas medições do WAV renderizado. Guarda o WAV e a curva em CSV quando o desvio em relação ao alvo integrado fica até 0,05 LU e o true peak respeita −1 dBTP. As passagens individuais podem ultrapassar o alvo integrado. A escrita da curva deste perfil no fader nativo ainda está por validar.
 
-Nos 90 segundos da entrevista, o integrado passou de **−25,52 para −23,00 LUFS** e a gama de loudness passou de **4,49 para 3,39 LU**. O ganho variou entre **+0,36 e +6,00 dB** e o true peak da prévia ficou em **−3,53 dBTP**.
+Nos 90 segundos da entrevista, o integrado passou de **−25,52 para −23,00 LUFS**. A gama de loudness original foi **4,49 LU**, a primeira prévia ficou em **3,39 LU** e a revisão com movimentos mais suaves ficou em **3,89 LU**. Nesta revisão, o ganho variou entre **+1,44 e +4,48 dB** e o true peak ficou em **−4,60 dBTP**.
