@@ -22,7 +22,6 @@ from loudness.read_meter import API, open_probe, read_meter, reset_meter
 
 LAB = Path(__file__).resolve().parent / "Teste Correcao LUFS"
 SESSION = LAB / "Teste Correcao LUFS.ptx"
-CALIBRATION = LAB / "Calibracao HUI.json"
 STOPPED = {"TS_TransportStopped", "TState_TransportStopped"}
 PLAYING = {"TS_TransportPlaying", "TState_TransportPlaying"}
 MAX_GAIN = 6.0
@@ -108,9 +107,9 @@ def pump_hui(probe, midi):
             probe.receive(tuple((packed >> shift) & 0xFF for shift in (0, 8, 16)), timestamp)
 
 
-def validate_session(engine):
-    if engine.session_name() != SESSION.stem or Path(engine.session_path()).resolve() != SESSION:
-        raise ValueError(f"Open the disposable session {SESSION.name}")
+def validate_session(engine, session):
+    if engine.session_name() != session.stem or Path(engine.session_path()).resolve() != session:
+        raise ValueError(f"Open the disposable session {session.name}")
     if engine.transport_state() not in STOPPED:
         raise ValueError("Stop Pro Tools before arming the test")
     tracks = engine.track_list()
@@ -222,6 +221,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("calibrate", "run"))
     parser.add_argument("pid", type=int, help="PID of ProTools.exe")
+    parser.add_argument("--session", type=Path, default=SESSION, help="prepared disposable .ptx")
+    parser.add_argument("--duration", type=float, default=PASS_SECONDS, help="programme duration in seconds")
+    parser.add_argument("--calibration", type=Path, help="measured scale JSON for this HUI fader")
     parser.add_argument("--target", type=float, default=-23.0)
     parser.add_argument("--before", type=float, help="reference integrated LUFS")
     parser.add_argument("--before-peak", type=float, help="reference dBTP")
@@ -230,20 +232,27 @@ def main():
     if args.mode == "run" and not all(value is not None and math.isfinite(value)
                                      for value in (args.target, args.before, args.before_peak)):
         parser.error("run requires finite --before and --before-peak values")
+    if not math.isfinite(args.duration) or args.duration <= 0:
+        parser.error("--duration must be positive and finite")
+    session = args.session.resolve()
+    if session.suffix.lower() != ".ptx" or not session.is_file():
+        parser.error("--session must be an existing .ptx file")
+    calibration = args.calibration or session.with_name("Calibracao HUI.json")
+    trace = session.with_name("Correcao em direto.csv")
 
     try:
         with MidiConnection(MIDI_FROM_PRO_TOOLS, MIDI_TO_PRO_TOOLS) as midi, open_engine(
             company_name="HUI Test Project", application_name="Closed Loop Lab",
         ) as engine:
             probe = FaderProbe(midi.send)
-            validate_session(engine)
+            validate_session(engine, session)
             if args.mode == "calibrate":
-                if CALIBRATION.exists():
+                if calibration.exists():
                     raise ValueError("The HUI calibration file already exists")
             else:
-                scale = FaderScale(**json.loads(CALIBRATION.read_text(encoding="utf-8")))
+                scale = FaderScale(**json.loads(calibration.read_text(encoding="utf-8")))
                 policy = GainPilot(args.target, args.before, args.before_peak, scale)
-                if (LAB / "Correcao em direto.csv").exists():
+                if trace.exists():
                     raise ValueError("The closed-loop telemetry CSV already exists")
 
             handle, address = open_probe(args.pid, 5)
@@ -264,9 +273,11 @@ def main():
                 if args.mode == "run" and probe.position is not None and abs(probe.position - scale.centre) > 96:
                     raise ValueError("The first fader has moved since calibration")
 
-                duration = 10.5 if args.mode == "calibrate" else PASS_SECONDS
+                duration = 10.5 if args.mode == "calibrate" else args.duration
+                # Leave a short silent tail for packetisation or brief host gaps.
+                selection_end = round((duration + 1.0) * 48000)
                 engine.set_timeline_selection(
-                    in_time="0", out_time=str(round((duration + 0.25) * 48000)), play_start_marker_time="0",
+                    in_time="0", out_time=str(selection_end), play_start_marker_time="0",
                     pre_roll_enabled=protocol.TB_False, post_roll_enabled=protocol.TB_False,
                     location_type=protocol.TLType_Samples,
                 )
@@ -277,11 +288,11 @@ def main():
                     readings = samples(probe, midi, address, duration)
                     if args.mode == "calibrate":
                         scale = calibrate(readings, probe)
-                        with CALIBRATION.open("x", encoding="utf-8") as destination:
+                        with calibration.open("x", encoding="utf-8") as destination:
                             json.dump(asdict(scale), destination, indent=2)
                             destination.write("\n")
                     else:
-                        with (LAB / "Correcao em direto.csv").open("x", newline="", encoding="utf-8") as output:
+                        with trace.open("x", newline="", encoding="utf-8") as output:
                             automate(readings, probe, scale, policy, output)
                 finally:
                     try:

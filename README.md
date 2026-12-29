@@ -115,6 +115,8 @@ $proToolsId = (Get-Process -Name ProTools).Id
 & $ptslPython .\closed_loop.py run $proToolsId --target -23 --before -26.1 --before-peak -23.7
 ```
 
+Para testar outro excerto, prepara outra sessão descartável com as mesmas duas pistas, a 48 kHz e com o áudio a partir do início. Passa o caminho do `.ptx` em `--session` e a duração medida em `--duration`, em segundos. `--calibration` permite reutilizar o JSON quando a pista continua no mesmo fader HUI e parte da mesma posição. Cada sessão guarda a sua própria telemetria em `Correcao em direto.csv`.
+
 Na primeira passagem completa, a leitura ao vivo terminou em **−23,14 LUFS**. O ganho máximo foi **+3,37 dB** e a posição pedida manteve-se estável nos dois intervalos de silêncio. Após retirar o analisador, guardar e reabrir a sessão, o Pro Tools confirmou a automação nativa e a nova exportação teve os seguintes valores.
 
 | Medição | Antes | Depois de reabrir sem analisador |
@@ -122,5 +124,17 @@ Na primeira passagem completa, a leitura ao vivo terminou em **−23,14 LUFS**. 
 | Loudness integrado | −26,06 LUFS | −23,16 LUFS |
 | True peak | −23,74 dBTP | −20,54 dBTP |
 | Loudness Range | 6,49 LU | 6,59 LU |
+
+### Ensaio com voz
+
+Testámos 90 segundos de uma entrevista em português, do minuto 2:32 ao 4:02, numa única pista mono e com a mesma calibração HUI. O controlador terminou em **−23,08 LUFS** em direto, pediu até **+2,73 dB** de ganho e manteve o ganho durante 12,7 segundos sinalizados como pausas. [Entrevista CC0 de AnaCaroline Sousa](https://commons.wikimedia.org/wiki/File:ENTREVISTA.ogg)
+
+Os dois WAV foram exportados pelo Pro Tools para a mesma saída, a 48 kHz e 24 bits. Depois de retirar o PatchWork e reabrir o `.ptx`, verificámos que a pista continuava com a automação de Volume e medimos a segunda exportação.
+
+| Medição | Antes | Depois de reabrir sem analisador |
+| --- | ---: | ---: |
+| Loudness integrado | −25,52 LUFS | −23,06 LUFS |
+| True peak | −8,18 dBTP | −5,70 dBTP |
+| Loudness Range | 4,49 LU | 4,60 LU |
 
 O controlo está calibrado para uma pista de áudio no primeiro fader HUI. A medição do Master Fader dá o loudness da soma. Para escolher intervenções numa sessão com várias pistas, são necessárias medições por fonte e critérios de mistura definidos com o Koe.
