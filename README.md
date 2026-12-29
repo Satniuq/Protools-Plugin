@@ -1,5 +1,22 @@
 # Prova de conceito HUI no Pro Tools para Windows
 
+## Janela Nivelar voz
+
+Abre uma cópia local da sessão no Pro Tools, com o loopMIDI e o HUI configurados e o Loudness Probe carregado no PatchWork do Master Fader `Medicao pos-fader`. Deixa as restantes pistas de áudio silenciadas e em **Read**. Na pista de voz, seleciona o excerto desde **0:00**, liga **Volume** na janela Automation e coloca a pista em **Touch**. A primeira versão da janela usa sessões a 48 kHz com as pistas no primeiro banco HUI.
+
+Para preparar uma instalação num PC Windows com Python 3.11 e `ffmpeg` e `ffprobe` no `PATH`, executa na pasta do projeto:
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install 'py-ptsl==601.1.0'
+```
+
+Abre **Abrir Nivelar Voz.cmd**, indica o JSON de calibração HUI e escolhe a pista e o alvo integrado. **Iniciar** exporta a referência, calcula a curva e escreve-a no fader. Durante a reprodução, a janela mostra LUFS momentâneos, LUFS integrados e ganho. **Parar** ou **Esc** liberta o fader e para a reprodução. Se interromperes a meio, podes desfazer no Pro Tools os pontos já escritos antes de repetir.
+
+Ao terminar, os botões **Ouvir antes** e **Ouvir depois** abrem as exportações do Pro Tools. Os dois WAV, a prévia e a telemetria ficam numa pasta `Nivelamento …` ao lado da sessão. Para editar, muda a pista para **Read** e mostra a curva **Volume** no Pro Tools.
+
+## Primeiro ensaio HUI
+
 O teste usa o primeiro fader do primeiro banco HUI. O terminal mostra as posições enviadas pelo Pro Tools e pode executar uma sequência de seis segundos. Durante a reprodução em modo **Touch**, o teste é verificar se o próprio Pro Tools escreve essa sequência na curva nativa de volume.
 
 ## Preparação

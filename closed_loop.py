@@ -95,7 +95,9 @@ class GainPilot:
         return self.gain, True
 
 
-def pump_hui(probe, midi):
+def pump_hui(probe, midi, stop_requested=None):
+    if stop_requested and stop_requested():
+        raise Cancelled("Stop requested")
     if ESCAPE_DOWN(0x1B) & 0x8000:
         raise Cancelled("Esc pressed")
     for _ in range(256):
@@ -153,12 +155,12 @@ def wait_for_automation(engine, track_id, starting_automation):
     raise ValueError("Pro Tools did not commit automation. Check Touch and Volume enable.")
 
 
-def samples(probe, midi, address, duration):
+def samples(probe, midi, address, duration, stop_requested=None):
     """Yield fresh telemetry during a pass. Fail closed if either device goes stale."""
     previous = None
     start = last_update = time.monotonic()
     while True:
-        pump_hui(probe, midi)
+        pump_hui(probe, midi, stop_requested)
         now = time.monotonic()
         if not probe.online(now):
             raise ValueError("Lost the Pro Tools HUI heartbeat")
@@ -253,13 +255,13 @@ def load_gain_curve(path, scale):
     return curve
 
 
-def replay_curve(readings, probe, scale, curve, output):
+def replay_curve(readings, probe, scale, curve, output, report=print, monitor=None):
     writer = csv.writer(output)
     writer.writerow(["seconds", "gain_db", "hui_position", "integrated_lufs", "true_peak_dbtp"])
     index = 0
     previous_position = None
     next_report = 1.0
-    for seconds, _, _, integrated, peak in readings:
+    for seconds, momentary, _, integrated, peak in readings:
         if peak > TRUE_PEAK_CEILING:
             raise ValueError(f"Live true peak exceeded the ceiling ({peak:.2f} dBTP)")
         while index < len(curve) - 2 and curve[index + 1][0] < seconds:
@@ -273,12 +275,22 @@ def replay_curve(readings, probe, scale, curve, output):
             probe.move(position)
             previous_position = position
         writer.writerow([f"{seconds:.3f}", f"{gain:.3f}", position, f"{integrated:.3f}", f"{peak:.3f}"])
+        if monitor is not None:
+            monitor(seconds, momentary, integrated, gain)
         if seconds >= next_report:
-            print(f"{seconds:5.1f}s | {gain:+.2f} dB | {integrated:6.2f} LUFS-I")
+            report(f"{seconds:5.1f}s | {gain:+.2f} dB | {integrated:6.2f} LUFS-I")
             next_report += 5.0
 
 
-def main():
+def main(argv=None, *, stop_requested=None, monitor=None, report=None):
+    announce = report or print
+
+    def report_error(message):
+        if report is None:
+            print(message, file=sys.stderr)
+        else:
+            report(message)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("calibrate", "run"))
     parser.add_argument("pid", type=int, help="PID of ProTools.exe")
@@ -287,11 +299,12 @@ def main():
     parser.add_argument("--duration", type=float, help="programme duration in seconds")
     parser.add_argument("--calibration", type=Path, help="measured scale JSON for this HUI fader")
     parser.add_argument("--curve", type=Path, help="play a prepared seconds,gain_db CSV through HUI")
+    parser.add_argument("--trace", type=Path, help="write telemetry to a new CSV at this path")
     parser.add_argument("--target", type=float, default=-23.0)
     parser.add_argument("--before", type=float, help="reference integrated LUFS")
     parser.add_argument("--before-peak", type=float, help="reference dBTP")
     parser.add_argument("--unity-position", type=int, help="observed HUI position of the unity fader")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.curve and args.mode != "run":
         parser.error("--curve requires run mode")
     if args.mode == "run" and not args.curve and not all(
@@ -304,7 +317,7 @@ def main():
     if session.suffix.lower() != ".ptx" or not session.is_file():
         parser.error("--session must be an existing .ptx file")
     calibration = args.calibration or session.with_name("Calibracao HUI.json")
-    trace = session.with_name("Correcao em direto.csv")
+    trace = args.trace or session.with_name("Correcao em direto.csv")
 
     try:
         with MidiConnection(MIDI_FROM_PRO_TOOLS, MIDI_TO_PRO_TOOLS) as midi, open_engine(
@@ -333,7 +346,7 @@ def main():
             try:
                 deadline = time.monotonic() + 4
                 while time.monotonic() < deadline:
-                    pump_hui(probe, midi)
+                    pump_hui(probe, midi, stop_requested)
                     if probe.online(time.monotonic()) and (args.mode == "run" or
                             probe.position is not None or args.unity_position is not None):
                         break
@@ -355,13 +368,14 @@ def main():
                     location_type=protocol.TLType_Samples,
                 )
                 reset_meter(args.pid, address)
-                print(f"Playing {args.track!r} on HUI fader {strip + 1}. Press Esc to interrupt.")
+                announce(f"Playing {args.track!r} on HUI fader {strip + 1}. Press Esc to interrupt.")
                 try:
+                    pump_hui(probe, midi, stop_requested)
                     if curve is not None:
                         probe.touch(True)
                         probe.move(scale.position(curve[0][1]))
                     engine.toggle_play_state()
-                    readings = samples(probe, midi, address, duration)
+                    readings = samples(probe, midi, address, duration, stop_requested)
                     if args.mode == "calibrate":
                         scale = calibrate(readings, probe)
                         with calibration.open("x", encoding="utf-8") as destination:
@@ -372,7 +386,7 @@ def main():
                             if curve is None:
                                 automate(readings, probe, scale, policy, output)
                             else:
-                                replay_curve(readings, probe, scale, curve, output)
+                                replay_curve(readings, probe, scale, curve, output, announce, monitor)
                 finally:
                     try:
                         probe.cancel()
@@ -382,15 +396,15 @@ def main():
                 if args.mode == "run":
                     wait_for_automation(engine, track_id, starting_automation)
                     engine.save_session()
-                    print("Native automation written and the lab session saved.")
+                    announce("Native automation written and the lab session saved.")
             finally:
                 API.UnmapViewOfFile(address)
                 API.CloseHandle(handle)
     except Cancelled as error:
-        print(f"Pass cancelled: {error}", file=sys.stderr)
+        report_error(f"Pass cancelled: {error}")
         return 2
     except (OSError, RuntimeError, ValueError, CommandError, grpc.RpcError) as error:
-        print(f"Closed-loop test failed: {error}", file=sys.stderr)
+        report_error(f"Closed-loop test failed: {error}")
         return 1
     except KeyboardInterrupt:
         return 2

@@ -23,13 +23,14 @@ FALL_PER_STEP = 2.0 * STEP
 VOICE_GATE = -43.0
 INTEGRATED_TOLERANCE = 0.05
 TRUE_PEAK_CEILING = -1.0
+NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def audio_format(source):
     result = subprocess.run(
         ["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
          "stream=channels,sample_rate", "-of", "json", str(source)],
-        capture_output=True, check=True,
+        capture_output=True, check=True, creationflags=NO_CONSOLE,
     )
     streams = json.loads(result.stdout)["streams"]
     if not streams or streams[0]["channels"] not in (1, 2):
@@ -43,7 +44,7 @@ def measure(source):
     filters = "ebur128=metadata=1:peak=true,ametadata=print:file=-"
     result = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:a:0", "-af", filters, "-f", "null", "-"],
-        capture_output=True, check=True, text=True,
+        capture_output=True, check=True, text=True, creationflags=NO_CONSOLE,
     )
     readings = {}
     for metric in ("M", "I", "true_peak"):
@@ -83,7 +84,7 @@ def plan_gain(momentary):
 def render(source, destination, channels, curve):
     decoded = subprocess.run(
         ["ffmpeg", "-v", "error", "-i", str(source), "-map", "0:a:0", "-f", "f32le", "-"],
-        capture_output=True, check=True,
+        capture_output=True, check=True, creationflags=NO_CONSOLE,
     )
     samples = array("f")
     samples.frombytes(decoded.stdout)
@@ -102,21 +103,22 @@ def render(source, destination, channels, curve):
     subprocess.run(
         ["ffmpeg", "-v", "error", "-nostdin", "-n", "-f", "f32le", "-ar", str(SAMPLE_RATE),
          "-ac", str(channels), "-i", "-", "-c:a", "pcm_s24le", str(destination)],
-        input=samples.tobytes(), check=True,
+        input=samples.tobytes(), check=True, capture_output=True, creationflags=NO_CONSOLE,
     )
 
 
-def render_to_target(source, preview, channels, input_report, target):
+def render_to_target(source, preview, channels, input_report, target, gain_limits=(MIN_GAIN, MAX_GAIN)):
     moments, integrated, _ = input_report
     ride = plan_gain(moments)
-    minimum_trim = MIN_GAIN - max(ride)
-    maximum_trim = MAX_GAIN - min(ride)
+    minimum_gain, maximum_gain = gain_limits
+    minimum_trim = minimum_gain - max(ride)
+    maximum_trim = maximum_gain - min(ride)
     trim = target - integrated
 
     # Re-measure after riding the fader because gain changes affect the loudness gate.
     for _ in range(6):
         trim = max(minimum_trim, min(maximum_trim, trim))
-        curve = [max(MIN_GAIN, min(MAX_GAIN, gain + trim)) for gain in ride]
+        curve = [max(minimum_gain, min(maximum_gain, gain + trim)) for gain in ride]
         preview.unlink(missing_ok=True)
         render(source, preview, channels, curve)
         report = measure(preview)
@@ -134,6 +136,21 @@ def render_to_target(source, preview, channels, input_report, target):
         trim = updated_trim
 
     raise ValueError(f"Cannot reach {target:g} LUFS-I within the gain limits ({measured:.2f} LUFS-I measured)")
+
+
+def write_gain_curve(destination, curve, sample_count=None):
+    if sample_count is None:
+        sample_count = (len(curve) - 1) * STEP_SAMPLES
+    writer = csv.writer(destination)
+    writer.writerow(["seconds", "gain_db"])
+    for frame in range(0, sample_count, STEP_SAMPLES):
+        index = min(frame // STEP_SAMPLES, len(curve) - 1)
+        writer.writerow([f"{frame / SAMPLE_RATE:.9f}", f"{curve[index]:.3f}"])
+    index, remainder = divmod(sample_count, STEP_SAMPLES)
+    first = curve[min(index, len(curve) - 1)]
+    last = curve[min(index + 1, len(curve) - 1)]
+    final = first + (last - first) * remainder / STEP_SAMPLES
+    writer.writerow([f"{sample_count / SAMPLE_RATE:.9f}", f"{final:.3f}"])
 
 
 def main():
@@ -156,9 +173,7 @@ def main():
             curve, output_report = render_to_target(args.source, preview, channels, input_report, args.target)
             with curve_path.open("x", newline="", encoding="utf-8") as destination:
                 try:
-                    writer = csv.writer(destination)
-                    writer.writerow(["seconds", "gain_db"])
-                    writer.writerows((f"{index * STEP:.1f}", f"{gain:.3f}") for index, gain in enumerate(curve))
+                    write_gain_curve(destination, curve)
                     destination.flush()
                 except OSError:
                     destination.close()
