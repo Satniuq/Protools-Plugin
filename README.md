@@ -147,6 +147,15 @@ O controlo está calibrado para uma pista de áudio no primeiro fader HUI. A med
 python .\loudness\voice_ride.py '.\Teste Voz\Antes.wav' '.\Teste Voz\Voz nivelada -23 suave.wav' --target -23
 ```
 
-A prévia ajusta a curva inteira a partir de novas medições do WAV renderizado. Guarda o WAV e a curva em CSV quando o desvio em relação ao alvo integrado fica até 0,05 LU e o true peak respeita −1 dBTP. As passagens individuais podem ultrapassar o alvo integrado. A escrita da curva deste perfil no fader nativo ainda está por validar.
+A prévia ajusta a curva inteira a partir de novas medições do WAV renderizado. Guarda o WAV e a curva em CSV quando o desvio em relação ao alvo integrado fica até 0,05 LU e o true peak respeita −1 dBTP. As passagens individuais podem ultrapassar o alvo integrado.
 
 Nos 90 segundos da entrevista, o integrado passou de **−25,52 para −23,00 LUFS**. A gama de loudness original foi **4,49 LU**, a primeira prévia ficou em **3,39 LU** e a revisão com movimentos mais suaves ficou em **3,89 LU**. Nesta revisão, o ganho variou entre **+1,44 e +4,48 dB** e o true peak ficou em **−4,60 dBTP**.
+
+Para escrever a prévia numa sessão descartável, prepara o mesmo áudio a partir do início na primeira pista HUI, com **Touch**, sem automação anterior e com o medidor ativo no Master Fader. Usa `--curve` para enviar a curva pelo fader à medida que o medidor reporta a posição em amostras. A duração vem do último ponto do CSV. O script valida a escala HUI e guarda a automação depois de parar a reprodução.
+
+```powershell
+& $ptslPython .\closed_loop.py run $proToolsId --session '.\Teste Curva de Voz\Teste Curva de Voz.ptx' `
+  --calibration '.\Teste Correcao LUFS\Calibracao HUI.json' --curve '.\Teste Voz\Voz nivelada -23 suave.csv'
+```
+
+Na passagem pelo Pro Tools Intro, enviámos **394 posições distintas ao fader** e o Pro Tools gravou a curva. Retirámos o PatchWork, guardámos e reabrimos a sessão e confirmámos a automação nativa na pista. A exportação de 90 segundos ficou em **−23,08 LUFS integrados**, **3,86 LU** de gama de loudness e **−4,78 dBTP**. Em blocos de voz de 100 ms, a diferença absoluta média de nível entre a prévia e a exportação do Pro Tools foi **0,10 dB**.

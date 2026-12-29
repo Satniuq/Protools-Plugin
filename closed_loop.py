@@ -217,22 +217,67 @@ def automate(readings, probe, scale, policy, output):
         raise ValueError("This pass produced no responsive fader moves")
 
 
+def load_gain_curve(path, scale):
+    with path.open(newline="", encoding="utf-8-sig") as source:
+        try:
+            curve = [(float(row["seconds"]), float(row["gain_db"])) for row in csv.DictReader(source)]
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError("Use a gain CSV with numeric seconds and gain_db columns") from error
+    if len(curve) < 2 or curve[0][0] != 0:
+        raise ValueError("The gain curve needs at least two points starting at zero")
+    if any(not math.isfinite(seconds) or not scale.low_db <= gain <= scale.high_db
+           for seconds, gain in curve):
+        raise ValueError("The gain curve exceeds the measured fader range or has invalid times")
+    if any(end[0] <= start[0] for start, end in zip(curve, curve[1:])):
+        raise ValueError("Gain curve times must increase strictly")
+    return curve
+
+
+def replay_curve(readings, probe, scale, curve, output):
+    writer = csv.writer(output)
+    writer.writerow(["seconds", "gain_db", "hui_position", "integrated_lufs", "true_peak_dbtp"])
+    index = 0
+    previous_position = None
+    next_report = 1.0
+    for seconds, _, _, integrated, peak in readings:
+        if peak > TRUE_PEAK_CEILING:
+            raise ValueError(f"Live true peak exceeded the ceiling ({peak:.2f} dBTP)")
+        while index < len(curve) - 2 and curve[index + 1][0] < seconds:
+            index += 1
+        start, start_gain = curve[index]
+        end, end_gain = curve[index + 1]
+        fraction = clamp((seconds - start) / (end - start), 0.0, 1.0)
+        gain = start_gain + fraction * (end_gain - start_gain)
+        position = scale.position(gain)
+        if position != previous_position:
+            probe.move(position)
+            previous_position = position
+        writer.writerow([f"{seconds:.3f}", f"{gain:.3f}", position, f"{integrated:.3f}", f"{peak:.3f}"])
+        if seconds >= next_report:
+            print(f"{seconds:5.1f}s | {gain:+.2f} dB | {integrated:6.2f} LUFS-I")
+            next_report += 5.0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=("calibrate", "run"))
     parser.add_argument("pid", type=int, help="PID of ProTools.exe")
     parser.add_argument("--session", type=Path, default=SESSION, help="prepared disposable .ptx")
-    parser.add_argument("--duration", type=float, default=PASS_SECONDS, help="programme duration in seconds")
+    parser.add_argument("--duration", type=float, help="programme duration in seconds")
     parser.add_argument("--calibration", type=Path, help="measured scale JSON for this HUI fader")
+    parser.add_argument("--curve", type=Path, help="play a prepared seconds,gain_db CSV through HUI")
     parser.add_argument("--target", type=float, default=-23.0)
     parser.add_argument("--before", type=float, help="reference integrated LUFS")
     parser.add_argument("--before-peak", type=float, help="reference dBTP")
     parser.add_argument("--unity-position", type=int, help="observed HUI position of the unity fader")
     args = parser.parse_args()
-    if args.mode == "run" and not all(value is not None and math.isfinite(value)
-                                     for value in (args.target, args.before, args.before_peak)):
+    if args.curve and args.mode != "run":
+        parser.error("--curve requires run mode")
+    if args.mode == "run" and not args.curve and not all(
+        value is not None and math.isfinite(value) for value in (args.target, args.before, args.before_peak)
+    ):
         parser.error("run requires finite --before and --before-peak values")
-    if not math.isfinite(args.duration) or args.duration <= 0:
+    if args.duration is not None and (not math.isfinite(args.duration) or args.duration <= 0):
         parser.error("--duration must be positive and finite")
     session = args.session.resolve()
     if session.suffix.lower() != ".ptx" or not session.is_file():
@@ -251,9 +296,17 @@ def main():
                     raise ValueError("The HUI calibration file already exists")
             else:
                 scale = FaderScale(**json.loads(calibration.read_text(encoding="utf-8")))
-                policy = GainPilot(args.target, args.before, args.before_peak, scale)
                 if trace.exists():
                     raise ValueError("The closed-loop telemetry CSV already exists")
+            curve = None
+            duration = 10.5 if args.mode == "calibrate" else args.duration or PASS_SECONDS
+            if args.curve:
+                curve = load_gain_curve(args.curve, scale)
+                duration = curve[-1][0]
+                if args.duration is not None and abs(args.duration - duration) > 1 / 48000:
+                    raise ValueError("The programme duration does not match the gain curve")
+            elif args.mode == "run":
+                policy = GainPilot(args.target, args.before, args.before_peak, scale)
 
             handle, address = open_probe(args.pid, 5)
             try:
@@ -273,7 +326,6 @@ def main():
                 if args.mode == "run" and probe.position is not None and abs(probe.position - scale.centre) > 96:
                     raise ValueError("The first fader has moved since calibration")
 
-                duration = 10.5 if args.mode == "calibrate" else args.duration
                 # Leave a short silent tail for packetisation or brief host gaps.
                 selection_end = round((duration + 1.0) * 48000)
                 engine.set_timeline_selection(
@@ -283,8 +335,11 @@ def main():
                 )
                 reset_meter(args.pid, address)
                 print("Playing the lab signal. Press Esc to interrupt.")
-                engine.toggle_play_state()
                 try:
+                    if curve is not None:
+                        probe.touch(True)
+                        probe.move(scale.position(curve[0][1]))
+                    engine.toggle_play_state()
                     readings = samples(probe, midi, address, duration)
                     if args.mode == "calibrate":
                         scale = calibrate(readings, probe)
@@ -293,7 +348,10 @@ def main():
                             destination.write("\n")
                     else:
                         with trace.open("x", newline="", encoding="utf-8") as output:
-                            automate(readings, probe, scale, policy, output)
+                            if curve is None:
+                                automate(readings, probe, scale, policy, output)
+                            else:
+                                replay_curve(readings, probe, scale, curve, output)
                 finally:
                     try:
                         probe.cancel()
