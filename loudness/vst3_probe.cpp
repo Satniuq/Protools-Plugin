@@ -1,5 +1,6 @@
 #include "telemetry.h"
 
+#include "pluginterfaces/base/ibstream.h"
 #include "public.sdk/source/main/pluginfactory.h"
 #include "public.sdk/source/vst/vstaudioeffect.h"
 #include "public.sdk/source/vst/vsteditcontroller.h"
@@ -47,11 +48,15 @@ public:
             data_ = static_cast<loudness::Telemetry*>(MapViewOfFile(
                 mapping_, FILE_MAP_WRITE, 0, 0, sizeof(loudness::Telemetry)));
         }
-        if (!data_) {
+        const auto resetName = loudness::resetEventName();
+        reset_ = CreateEventW(nullptr, FALSE, FALSE, resetName.c_str());
+        if (!data_ || !reset_) {
             close();
         }
         return data_ != nullptr;
     }
+
+    bool takeReset() const noexcept { return WaitForSingleObject(reset_, 0) == WAIT_OBJECT_0; }
 
     void write(std::uint64_t frames, std::uint64_t dropped, std::uint32_t rate,
                bool active, const loudness::Metrics& metrics) noexcept {
@@ -80,6 +85,10 @@ public:
             CloseHandle(mapping_);
             mapping_ = nullptr;
         }
+        if (reset_) {
+            CloseHandle(reset_);
+            reset_ = nullptr;
+        }
         if (ownsSlot_) {
             publisherInUse.clear(std::memory_order_release);
             ownsSlot_ = false;
@@ -88,6 +97,7 @@ public:
 
 private:
     HANDLE mapping_ = nullptr;
+    HANDLE reset_ = nullptr;
     loudness::Telemetry* data_ = nullptr;
     bool ownsSlot_ = false;
 };
@@ -119,6 +129,16 @@ public:
 
     tresult PLUGIN_API canProcessSampleSize(int32 size) override {
         return size == kSample32 || size == kSample64 ? kResultTrue : kResultFalse;
+    }
+
+    tresult PLUGIN_API getState(IBStream* stream) override {
+        uint32 version = 1;
+        return stream ? stream->write(&version, sizeof(version)) : kInvalidArgument;
+    }
+
+    tresult PLUGIN_API setState(IBStream* stream) override {
+        // The meter starts fresh on activation. No settings need restoration.
+        return stream ? kResultOk : kInvalidArgument;
     }
 
     tresult PLUGIN_API setActive(TBool active) override {
@@ -201,11 +221,17 @@ private:
 
     void measure(unsigned channels, unsigned rate) noexcept {
         try {
-            loudness::Meter meter(channels, rate);
+            auto meter = std::make_unique<loudness::Meter>(channels, rate);
             publisher_.write(0, 0, rate, true, {});
             const auto interval = std::max(1u, rate / 10);
             std::uint64_t nextReport = interval;
             for (;;) {
+                if (publisher_.takeReset()) {
+                    meter = std::make_unique<loudness::Meter>(channels, rate);
+                    dropped_.store(0, std::memory_order_relaxed);
+                    nextReport = interval;
+                    publisher_.write(0, 0, rate, true, {});
+                }
                 const auto tail = tail_.load(std::memory_order_relaxed);
                 if (tail == head_.load(std::memory_order_acquire)) {
                     if (!running_.load(std::memory_order_acquire)) {
@@ -215,19 +241,19 @@ private:
                     continue;
                 }
                 const auto& packet = queue_[tail];
-                const bool added = meter.add(packet.samples.data(), packet.frames);
+                const bool added = meter->add(packet.samples.data(), packet.frames);
                 if (!added) {
                     dropped_.fetch_add(packet.frames, std::memory_order_relaxed);
                 }
                 tail_.store((tail + 1) % packetCount, std::memory_order_release);
-                if (meter.frames() >= nextReport) {
-                    publisher_.write(meter.frames(), dropped_.load(std::memory_order_relaxed),
-                                     rate, true, meter.read());
-                    nextReport = (meter.frames() / interval + 1) * interval;
+                if (meter->frames() >= nextReport) {
+                    publisher_.write(meter->frames(), dropped_.load(std::memory_order_relaxed),
+                                     rate, true, meter->read());
+                    nextReport = (meter->frames() / interval + 1) * interval;
                 }
             }
-            publisher_.write(meter.frames(), dropped_.load(std::memory_order_relaxed),
-                             rate, false, meter.read());
+            publisher_.write(meter->frames(), dropped_.load(std::memory_order_relaxed),
+                             rate, false, meter->read());
         } catch (...) {
             running_.store(false, std::memory_order_release);
         }

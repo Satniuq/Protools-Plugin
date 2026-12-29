@@ -12,6 +12,7 @@ import time
 
 SNAPSHOT = struct.Struct("<IIQQII5d")
 FILE_MAP_READ = 0x0004
+EVENT_MODIFY_STATE = 0x0002
 API = ctypes.WinDLL("kernel32", use_last_error=True)
 API.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
 API.OpenFileMappingW.restype = wintypes.HANDLE
@@ -20,6 +21,10 @@ API.MapViewOfFile.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD,
 API.MapViewOfFile.restype = ctypes.c_void_p
 API.UnmapViewOfFile.argtypes = [ctypes.c_void_p]
 API.CloseHandle.argtypes = [wintypes.HANDLE]
+API.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+API.OpenEventW.restype = wintypes.HANDLE
+API.SetEvent.argtypes = [wintypes.HANDLE]
+API.SetEvent.restype = wintypes.BOOL
 
 
 def open_probe(pid, timeout):
@@ -50,6 +55,27 @@ def read_meter(address):
     if seq_before != fields[0] or seq_after != seq_before or fields[1] != 1:
         return None
     return fields
+
+
+def reset_meter(pid, address):
+    state = read_meter(address)
+    if not state or not state[5]:
+        raise ValueError("The loudness probe is not active")
+    event = API.OpenEventW(EVENT_MODIFY_STATE, False, f"Local\\ProToolsLoudnessProbe-reset-v1-{pid}")
+    if not event:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        if not API.SetEvent(event):
+            raise ctypes.WinError(ctypes.get_last_error())
+    finally:
+        API.CloseHandle(event)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline:
+        current = read_meter(address)
+        if current and current[0] != state[0] and current[2] == 0 and current[5]:
+            return
+        time.sleep(0.005)
+    raise ValueError("Loudness probe did not acknowledge the measurement reset")
 
 
 def main():

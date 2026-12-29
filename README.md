@@ -94,3 +94,33 @@ cmake --build .\loudness-build --target ProToolsLoudnessProbe probe_smoke
 O validador da Steinberg passou 47 testes. O teste com o host mínimo confirmou igualdade amostra a amostra, leitura de **−23,05 LUFS** e **−20 dBTP** no tom de calibração e a resposta a uma descida de 6 dB, com zero frames descartados.
 
 No Pro Tools Intro 2026.11.2, o VST3 alojado no PatchWork do Master Fader produziu 305 leituras durante a calibração, com zero frames descartados. O momentâneo passou de **−23,10** para **−28,65 LUFS** e regressou a **−23,10 LUFS**. O integrado foi **−23,59 LUFS**, o true peak **−23,11 dBTP** e o LRA **2,60 LU**. Os dados da passagem estão em `Teste LUFS/Medicao em direto.csv`.
+
+## Correção em circuito fechado numa pista
+
+`closed_loop.py` usa como ponto de partida a diferença para **−23 LUFS** no sinal completo. Durante a reprodução ajusta o ganho a partir do loudness integrado pós-fader, com um ajuste adicional limitado a ±0,5 dB. O ganho varia até 1 dB/s e fica dentro da escala HUI medida, do limite de ±6 dB e da margem de true peak. Durante o silêncio mantém o último ganho. O Pro Tools escreve os movimentos na faixa **Volume** em modo **Touch**. Esc liberta o fader e interrompe a passagem.
+
+### Reproduzir a experiência
+
+1. Cria `Teste Correcao LUFS/Teste Correcao LUFS.ptx` como sessão descartável a 48 kHz. Cria primeiro a pista mono `Sinal de teste` e depois o Master Fader estéreo `Medicao pos-fader`, ambos no mesmo caminho de saída. Importa o WAV abaixo para o início de `Sinal de teste`, com o fader em unidade e sem automação anterior.
+2. Exporta os primeiros 57 segundos da saída do Pro Tools antes da correção. Mede o integrado e o true peak com `ffmpeg -i Antes.wav -af ebur128=peak=true -f null NUL`. Coloca o VST3 no PatchWork do Master Fader.
+3. Com `Sinal de teste` em **Read**, executa `calibrate`. O teste mede a resposta do fader em torno da posição inicial. Se o script ainda não recebeu a posição HUI, usa `--unity-position` com o valor observado nos logs para esta pista a 0 dB. Este ensaio usou 12256.
+4. Muda a pista para **Touch**, mostra **Volume** em **Edit** e corre `run` com os valores da medição de referência. Durante a passagem, em **Window → Arrange → Tile Vertical**, podes observar a curva e o fader em simultâneo. O script aguarda a consolidação da automação após Stop e guarda a sessão.
+5. Volta a **Read**, retira o insert PatchWork do Master Fader, guarda e reabre a sessão. Exporta o mesmo intervalo e mede-o de novo no FFmpeg. O `.ptx` final contém a curva editável.
+
+```powershell
+New-Item -ItemType Directory '.\Teste Correcao LUFS' -Force
+python .\loudness\generate_test_signal.py '.\Teste Correcao LUFS\Sinal de teste.wav'
+$proToolsId = (Get-Process -Name ProTools).Id
+& $ptslPython .\closed_loop.py calibrate $proToolsId --unity-position 12256
+& $ptslPython .\closed_loop.py run $proToolsId --target -23 --before -26.1 --before-peak -23.7
+```
+
+Na primeira passagem completa, a leitura ao vivo terminou em **−23,14 LUFS**. O ganho máximo foi **+3,37 dB** e a posição pedida manteve-se estável nos dois intervalos de silêncio. Após retirar o analisador, guardar e reabrir a sessão, o Pro Tools confirmou a automação nativa e a nova exportação teve os seguintes valores.
+
+| Medição | Antes | Depois de reabrir sem analisador |
+| --- | ---: | ---: |
+| Loudness integrado | −26,06 LUFS | −23,16 LUFS |
+| True peak | −23,74 dBTP | −20,54 dBTP |
+| Loudness Range | 6,49 LU | 6,59 LU |
+
+O controlo está calibrado para uma pista de áudio no primeiro fader HUI. A medição do Master Fader dá o loudness da soma. Para escolher intervenções numa sessão com várias pistas, são necessárias medições por fonte e critérios de mistura definidos com o Koe.

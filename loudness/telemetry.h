@@ -28,4 +28,8 @@ inline std::wstring telemetryName() {
     return L"Local\\ProToolsLoudnessProbe-v1-" + std::to_wstring(GetCurrentProcessId());
 }
 
+inline std::wstring resetEventName() {
+    return L"Local\\ProToolsLoudnessProbe-reset-v1-" + std::to_wstring(GetCurrentProcessId());
+}
+
 } // namespace loudness
