@@ -48,7 +48,7 @@ Para ver os bytes MIDI enviados e recebidos, corre `python .\hui_poc.py --trace 
 
 No Pro Tools Intro 2026.11.2, o script recebeu a posição do fader e o Pro Tools acompanhou a sequência enviada por HUI. Durante a reprodução em **Touch**, apareceram duas descidas na curva **Volume** de `Audio 1`, entre cerca de 0:13 e 0:20 da sessão `Teste HUI`. Depois de guardar e reabrir o `.ptx`, os pontos continuaram visíveis em **Edit**, com a pista em **Read**.
 
-Numa passagem posterior em **Read**, Esc no terminal interrompeu os movimentos em curso. A data de gravação do `.ptx` manteve-se igual. O atalho com o Pro Tools em primeiro plano fica por testar.
+Numa passagem posterior em **Read**, Esc no terminal interrompeu os movimentos em curso. A data de gravação do `.ptx` manteve-se igual. Também foi confirmada a deteção de Esc com o Pro Tools em primeiro plano, com a reprodução parada.
 
 ## Consulta da sessão por PTSL
 
