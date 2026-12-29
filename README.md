@@ -1,0 +1,96 @@
+# Prova de conceito HUI no Pro Tools para Windows
+
+O teste usa o primeiro fader do primeiro banco HUI. O terminal mostra as posições enviadas pelo Pro Tools e pode executar uma sequência de seis segundos. Durante a reprodução em modo **Touch**, o teste é verificar se o próprio Pro Tools escreve essa sequência na curva nativa de volume.
+
+## Preparação
+
+1. Instala e abre o Pro Tools Intro. Cria uma sessão local descartável com uma única pista de áudio mono. Uma pista vazia chega para verificar o movimento e a curva. Para ouvir o efeito, podes gravar alguns segundos de voz nessa pista. Deixa pelo menos 15 segundos livres para reprodução.
+2. No [loopMIDI](https://www.tobias-erichsen.de/software/loopmidi.html), cria as portas `HUI PT to App` e `HUI App to PT` e mantém a aplicação aberta.
+3. Abre o PowerShell nesta pasta e verifica que o Windows encontra as duas portas.
+
+   ```powershell
+   python .\hui_poc.py --list
+   python .\hui_poc.py --log hui.log
+   ```
+
+4. No Pro Tools, abre **Setup → Peripherals → MIDI Controllers**. Configura a primeira linha assim e carrega em **OK**. [Guia da Avid](https://apps.avid.com/ProToolsHelp/version2025.12/enu/Content/Pro%20Tools%20Reference%20Guide/Part2_System_Configuration/MIDI_Controllers.htm)
+
+   | Campo | Valor |
+   | --- | --- |
+   | Type | `HUI` |
+   | Receive From | `HUI App to PT` |
+   | Send To | `HUI PT to App` |
+   | # Ch’s | `8` |
+
+## Teste
+
+1. **Ligação e leitura.** Confirma que o terminal indica `HUI ping received and answered`. Com o transporte parado, move ligeiramente o fader da única pista no Pro Tools. Espera ver `RX fader 1` com um valor que acompanha o movimento. Deixa o fader perto de 0 dB.
+2. **Movimento.** Com a reprodução parada, dá foco ao terminal e carrega em **D**. Tens cinco segundos para voltar ao Pro Tools. O fader deverá descer e subir duas vezes ao longo de seis segundos. Carrega em **Esc** durante esta primeira passagem para testar a interrupção e confirma que a sequência para. Podes usar Esc com o Pro Tools em primeiro plano.
+3. **Escrita.** Confirma em **Window → Automation** que **Volume** está habilitado. Na pista de teste, seleciona o modo **Touch** e a vista **Volume**. Carrega em **D** no terminal e inicia a reprodução no Pro Tools durante os cinco segundos de preparação. Observa o fader e a curva de volume. [Guia da Avid sobre escrita de automação](https://apps.avid.com/ProToolsHelp/versioncurrent/enu/Content/Pro%20Tools%20Reference%20Guide/Part9_Mixing/Writing_Automation.htm)
+4. **Verificação.** Quando o terminal indicar `Fader 1 released`, para a reprodução, volta ao início e muda a pista para **Read**. Confirma que existem pontos de automação na faixa **Volume**. Guarda a sessão de teste. Quando terminares, desativa a linha HUI em **Peripherals**, carrega em **Q** no terminal e reabre a sessão para confirmar que a curva ficou gravada e que o fader a segue ao reproduzir.
+
+**Esc** cancela a passagem e envia a libertação do fader se este estiver em toque. O Pro Tools continua a reproduzir. **Q** no terminal encerra o script. O script espera pelo heartbeat e pela posição do fader antes de aceitar uma passagem. Os números das mensagens `RX fader 1` são posições HUI brutas de 14 bits.
+
+## Diagnóstico
+
+| Observação | Verificação |
+| --- | --- |
+| As portas não aparecem em `--list` | Confirma que o loopMIDI está aberto, com as duas portas criadas e com os nomes exatos. |
+| As portas aparecem em `--list`, mas o Pro Tools só mostra `none` | Guarda a sessão e reabre o Pro Tools com o loopMIDI a correr. Neste teste, as portas apareceram depois de reabrir a aplicação, com o sufixo `[Emulado]`. Se o Pro Tools mostrar a entrada em **Setup → MIDI → Input Devices**, confirma que está habilitada. |
+| O menu **Type** não mostra **HUI** | Regista a versão e edição em **Help → About Pro Tools**. A prova de conceito precisa desta opção ativa. |
+| O terminal não mostra `HUI ping received and answered` | Confirma a direção das portas em **Peripherals**. `Send To` é a saída do Pro Tools. |
+| Há ping, mas o fader não envia posição | Confirma que a pista é a primeira da sessão e move o fader com o transporte parado. |
+| O fader mexe e a curva não aparece | Confirma que o transporte está em reprodução durante a passagem, que a pista está em **Touch**, que a vista é **Volume** e que a escrita de Volume está habilitada. |
+
+Para ver os bytes MIDI enviados e recebidos, corre `python .\hui_poc.py --trace --log hui.log`. O diagnóstico usa o formato de mensagens descrito na [referência experimental de HUI](https://forum.bome.com/uploads/short-url/aX7AWqj6FpgMiEMQi0kACDDTSSi.pdf).
+
+## Resultado observado
+
+No Pro Tools Intro 2026.11.2, o script recebeu a posição do fader e o Pro Tools acompanhou a sequência enviada por HUI. Durante a reprodução em **Touch**, apareceram duas descidas na curva **Volume** de `Audio 1`, entre cerca de 0:13 e 0:20 da sessão `Teste HUI`. Depois de guardar e reabrir o `.ptx`, os pontos continuaram visíveis em **Edit**, com a pista em **Read**.
+
+Numa passagem posterior em **Read**, Esc no terminal interrompeu os movimentos em curso. A data de gravação do `.ptx` manteve-se igual. O atalho com o Pro Tools em primeiro plano fica por testar.
+
+## Consulta da sessão por PTSL
+
+`ptsl_probe.py` usa a API de scripting da Avid para consultar o nome da sessão aberta e os nomes, tipos e identificadores das pistas. A consulta é independente das portas MIDI. A versão de `py-ptsl` abaixo é compatível com o Python 3.11 deste computador.
+
+Num PowerShell com acesso à porta local do Pro Tools, abre a sessão de teste e corre os comandos a partir desta pasta.
+
+```powershell
+$ptslVenv = Join-Path $env:TEMP 'protools-ptsl-venv'
+python -m venv $ptslVenv
+$ptslPython = Join-Path $ptslVenv 'Scripts\python.exe'
+& $ptslPython -m pip install 'py-ptsl==601.1.0'
+& $ptslPython .\ptsl_probe.py
+```
+
+## Medição de loudness pós-fader
+
+`Teste LUFS` é uma cópia da sessão HUI com um tom mono de 1 kHz, 30 segundos, 48 kHz e 24 bits. A referência da saída `Headphones 1-2`, exportada pelo Pro Tools e medida com o filtro `ebur128` do FFmpeg, passou de **−23,1 LUFS momentâneos** para **−28,6** durante a automação e regressou a **−23,1**. O integrado da passagem foi **−23,5 LUFS**.
+
+O VST3 em `loudness/ProToolsLoudnessProbe.vst3` passa o áudio sem ganho ou atraso introduzido pelo analisador. Uma fila pré-alocada transporta as amostras para outra thread, onde o `libebur128` calcula momentâneo, curto prazo, integrado, true peak e LRA. A memória partilhada publica apenas valores de medição, a contagem de amostras e a contagem de frames descartados. Há um medidor por processo nesta versão.
+
+Para medir dentro do Pro Tools, abre `Teste LUFS`, insere o PatchWork estéreo no Master Fader `Medicao pos-fader` e, num slot em série, usa **Load VST3** para abrir `loudness/ProToolsLoudnessProbe.vst3/Contents/x86_64-win/ProToolsLoudnessProbe.vst3`. A demo do PatchWork pode passar temporariamente o sinal sem executar os plug-ins alojados. [Guia do PatchWork](https://bluecataudio.com/Doc/Product_PatchWork/)
+
+No PowerShell, obtém o PID de `ProTools.exe`. A leitura passiva não precisa da biblioteca PTSL. O teste integrado usa o mesmo ambiente Python PTSL acima e guarda um CSV com a passagem de calibração.
+
+```powershell
+$proToolsId = (Get-Process -Name ProTools).Id
+python .\loudness\read_meter.py $proToolsId --seconds 30
+& $ptslPython .\loudness\live_test.py $proToolsId '.\Teste LUFS\Medicao em direto.csv'
+```
+
+### Compilar e validar o VST3
+
+O projeto usa o SDK VST3 da Steinberg 3.8.1 (`3cdf9ca5d1f5b1b21e0a86832aa4abe55607bd96`), com submódulos, e o `libebur128` 1.2.6. A compilação validada usou Visual Studio Build Tools 2022, Windows SDK 10.0.26100 e Ninja x64. Executa a partir de um terminal de desenvolvimento C++ x64 e adapta os dois caminhos aos teus checkouts.
+
+```powershell
+cmake -S .\loudness -B .\loudness-build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DVST3_SDK_ROOT=C:/SDKs/vst3sdk -DEBUR128_ROOT=C:/SDKs/libebur128
+cmake --build .\loudness-build --target ProToolsLoudnessProbe probe_smoke
+.\loudness-build\probe_smoke.exe .\loudness-build\VST3\Release\ProToolsLoudnessProbe.vst3
+```
+
+O validador da Steinberg passou 47 testes. O teste com o host mínimo confirmou igualdade amostra a amostra, leitura de **−23,05 LUFS** e **−20 dBTP** no tom de calibração e a resposta a uma descida de 6 dB, com zero frames descartados.
+
+No Pro Tools Intro 2026.11.2, o VST3 alojado no PatchWork do Master Fader produziu 305 leituras durante a calibração, com zero frames descartados. O momentâneo passou de **−23,10** para **−28,65 LUFS** e regressou a **−23,10 LUFS**. O integrado foi **−23,59 LUFS**, o true peak **−23,11 dBTP** e o LRA **2,60 LU**. Os dados da passagem estão em `Teste LUFS/Medicao em direto.csv`.

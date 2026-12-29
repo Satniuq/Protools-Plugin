@@ -1,0 +1,9 @@
+Teste */
+*.ptx
+*.wav
+*.log
+*.vst3
+__pycache__/
+.venv/
+build/
+*-build/
