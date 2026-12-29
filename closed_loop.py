@@ -15,7 +15,7 @@ import grpc
 from ptsl import PTSL_pb2 as protocol, open_engine
 from ptsl.errors import CommandError
 
-from hui_poc import (ESCAPE_DOWN, FADER_MAX, MIDI_FROM_PRO_TOOLS, MIDI_TO_PRO_TOOLS,
+from hui_poc import (ESCAPE_DOWN, FADER_MAX, HUI_STRIPS, MIDI_FROM_PRO_TOOLS, MIDI_TO_PRO_TOOLS,
                      FaderProbe, MidiConnection)
 from loudness.read_meter import API, open_probe, read_meter, reset_meter
 
@@ -107,28 +107,48 @@ def pump_hui(probe, midi):
             probe.receive(tuple((packed >> shift) & 0xFF for shift in (0, 8, 16)), timestamp)
 
 
-def validate_session(engine, session):
+def validate_session(engine, session, track_name):
     if engine.session_name() != session.stem or Path(engine.session_path()).resolve() != session:
         raise ValueError(f"Open the disposable session {session.name}")
     if engine.transport_state() not in STOPPED:
         raise ValueError("Stop Pro Tools before arming the test")
-    tracks = engine.track_list()
-    expected = [("Sinal de teste", protocol.TrackType.TT_Audio),
-                ("Medicao pos-fader", protocol.TrackType.TT_Master)]
-    if [(track.name, track.type) for track in tracks] != expected:
-        raise ValueError("Unexpected lab layout or HUI fader assignment")
-    track = tracks[0].track_attributes
-    if not track.contains_clips or track.contains_automation or track.is_muted or track.is_record_enabled:
+    tracks = sorted(engine.track_list(), key=lambda track: track.index)
+    if not 2 <= len(tracks) <= HUI_STRIPS:
+        raise ValueError("The test tracks must fit in the first HUI bank")
+    audio, master = tracks[:-1], tracks[-1]
+    if (master.name != "Medicao pos-fader" or master.type != protocol.TT_Master or
+            any(track.type != protocol.TT_Audio for track in audio)):
+        raise ValueError("The lab needs audio tracks followed by the measurement master")
+    if any(track.track_attributes.is_hidden != protocol.TAState_None or
+           track.track_attributes.is_inactive != protocol.TAState_None for track in tracks):
+        raise ValueError("The first HUI bank must contain visible, active tracks")
+    matches = [(index, track) for index, track in enumerate(audio) if track.name == track_name]
+    if len(matches) != 1:
+        raise ValueError(f"Expected a unique audio track named {track_name!r}")
+    strip, target = matches[0]
+    track = target.track_attributes
+    if (not track.contains_clips or track.contains_automation or track.is_muted or
+            track.is_record_enabled or track.is_frozen or track.is_locked):
         raise ValueError("The test audio track must be audible and free of automation and record-arm")
+    if any(other.id != target.id and (not other.track_attributes.is_muted or
+           other.track_attributes.contains_automation or other.track_attributes.is_record_enabled)
+           for other in audio):
+        raise ValueError("Mute the other lab audio tracks and clear their automation and record-arm")
+    return strip, target.id, {track.id: track.track_attributes.contains_automation for track in tracks}
 
 
-def wait_for_automation(engine):
+def wait_for_automation(engine, track_id, starting_automation):
     deadline = time.monotonic() + 4
     while time.monotonic() < deadline:
         # The automation playlist is committed asynchronously when playback stops.
-        if (engine.transport_state() in STOPPED and
-                engine.track_list()[0].track_attributes.contains_automation):
-            return
+        if engine.transport_state() in STOPPED:
+            current = {track.id: track.track_attributes.contains_automation for track in engine.track_list()}
+            if current.keys() != starting_automation.keys() or any(
+                value != starting_automation[other_id] for other_id, value in current.items() if other_id != track_id
+            ):
+                raise ValueError("The track layout or another track's automation changed during the pass")
+            if current[track_id]:
+                return
         time.sleep(0.1)
     raise ValueError("Pro Tools did not commit automation. Check Touch and Volume enable.")
 
@@ -159,7 +179,7 @@ def samples(probe, midi, address, duration):
 def calibrate(readings, probe):
     centre = probe.position
     if centre is None or not 10000 <= centre <= 14000:
-        raise ValueError("No valid HUI position for an approximately unity first fader")
+        raise ValueError("No valid HUI position for an approximately unity fader")
     # Keep every position in the measured interval when subsequently controlling gain.
     lower, upper = centre - 1728, min(centre + 1728, FADER_MAX)
     stages = ((0.0, centre), (3.0, lower), (6.0, upper), (9.0, centre))
@@ -263,6 +283,7 @@ def main():
     parser.add_argument("mode", choices=("calibrate", "run"))
     parser.add_argument("pid", type=int, help="PID of ProTools.exe")
     parser.add_argument("--session", type=Path, default=SESSION, help="prepared disposable .ptx")
+    parser.add_argument("--track", default="Sinal de teste", help="audio track name in the first HUI bank")
     parser.add_argument("--duration", type=float, help="programme duration in seconds")
     parser.add_argument("--calibration", type=Path, help="measured scale JSON for this HUI fader")
     parser.add_argument("--curve", type=Path, help="play a prepared seconds,gain_db CSV through HUI")
@@ -289,8 +310,8 @@ def main():
         with MidiConnection(MIDI_FROM_PRO_TOOLS, MIDI_TO_PRO_TOOLS) as midi, open_engine(
             company_name="HUI Test Project", application_name="Closed Loop Lab",
         ) as engine:
-            probe = FaderProbe(midi.send)
-            validate_session(engine, session)
+            strip, track_id, starting_automation = validate_session(engine, session, args.track)
+            probe = FaderProbe(midi.send, strip)
             if args.mode == "calibrate":
                 if calibration.exists():
                     raise ValueError("The HUI calibration file already exists")
@@ -322,9 +343,9 @@ def main():
                 if args.mode == "calibrate" and probe.position is None:
                     probe.position = args.unity_position
                     if probe.position is None:
-                        raise ValueError("Pro Tools did not report the first HUI fader position")
+                        raise ValueError("Pro Tools did not report the selected HUI fader position")
                 if args.mode == "run" and probe.position is not None and abs(probe.position - scale.centre) > 96:
-                    raise ValueError("The first fader has moved since calibration")
+                    raise ValueError("The selected fader has moved since calibration")
 
                 # Leave a short silent tail for packetisation or brief host gaps.
                 selection_end = round((duration + 1.0) * 48000)
@@ -334,7 +355,7 @@ def main():
                     location_type=protocol.TLType_Samples,
                 )
                 reset_meter(args.pid, address)
-                print("Playing the lab signal. Press Esc to interrupt.")
+                print(f"Playing {args.track!r} on HUI fader {strip + 1}. Press Esc to interrupt.")
                 try:
                     if curve is not None:
                         probe.touch(True)
@@ -359,7 +380,7 @@ def main():
                         if engine.transport_state() in PLAYING:
                             engine.toggle_play_state()
                 if args.mode == "run":
-                    wait_for_automation(engine)
+                    wait_for_automation(engine, track_id, starting_automation)
                     engine.save_session()
                     print("Native automation written and the lab session saved.")
             finally:

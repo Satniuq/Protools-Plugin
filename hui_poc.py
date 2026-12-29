@@ -16,6 +16,7 @@ PING = (0x90, 0x00, 0x00)
 PONG = (0x90, 0x00, 0x7F)
 PING_TIMEOUT = 3.0
 FADER_MAX = 0x3FFF
+HUI_STRIPS = 8
 LOG = logging.getLogger("hui")
 
 
@@ -146,8 +147,11 @@ class MidiConnection:
 
 
 class FaderProbe:
-    def __init__(self, send):
+    def __init__(self, send, strip=0):
+        if not 0 <= strip < HUI_STRIPS:
+            raise ValueError("HUI strip is outside the controller bank")
         self.send = send
+        self.strip = strip
         self.last_ping = None
         self.position = None
         self.position_msb = None
@@ -160,31 +164,31 @@ class FaderProbe:
         if message in (PING, (0x80, 0x00, 0x00)):
             self.send(*PONG)
             if self.last_ping is None:
-                LOG.info("HUI ping received and answered. Waiting for fader 1 feedback.")
+                LOG.info("HUI ping received and answered. Waiting for fader %d feedback.", self.strip + 1)
             self.last_ping = timestamp
             return
 
         status, control, value = message
         if status != 0xB0:
             return
-        if control == 0x00:
+        if control == self.strip:
             self.position_msb = value
-        elif control == 0x20 and self.position_msb is not None:
+        elif control == 0x20 + self.strip and self.position_msb is not None:
             position = (self.position_msb << 7) | value
             self.position_msb = None
             if position != self.position:
                 self.position = position
-                LOG.info("RX fader 1 = %d/%d", position, FADER_MAX)
+                LOG.info("RX fader %d = %d/%d", self.strip + 1, position, FADER_MAX)
 
     def touch(self, active):
-        self.send(0xB0, 0x0F, 0x00)  # Select the first strip of the HUI bank.
+        self.send(0xB0, 0x0F, self.strip)
         self.send(0xB0, 0x2F, 0x40 if active else 0x00)
         self.touched = active
 
     def move(self, position):
-        self.send(0xB0, 0x00, position >> 7)
-        self.send(0xB0, 0x20, position & 0x7F)
-        LOG.debug("TX fader 1 = %d/%d", position, FADER_MAX)
+        self.send(0xB0, self.strip, position >> 7)
+        self.send(0xB0, 0x20 + self.strip, position & 0x7F)
+        LOG.debug("TX fader %d = %d/%d", self.strip + 1, position, FADER_MAX)
 
     def cancel(self):
         self.start_at = None
@@ -198,8 +202,8 @@ class FaderProbe:
         if self.start_at is not None:
             return
         if not self.online(now) or self.position is None or self.position < 256:
-            LOG.warning("Need a live HUI ping and fader 1 feedback above minimum. "
-                        "Move fader 1 manually and check RX.")
+            LOG.warning("Need a live HUI ping and fader %d feedback above minimum. "
+                        "Move the fader manually and check RX.", self.strip + 1)
             return
         self.start_at = now + 5.0
         LOG.info("Demo starts in 5 s. For an automation pass, start playback now. Esc cancels.")
@@ -220,17 +224,17 @@ class FaderProbe:
         if not self.touched:
             if self.position < 256:
                 self.cancel()
-                LOG.warning("Fader 1 is near minimum. Demo cancelled.")
+                LOG.warning("Fader %d is near minimum. Demo cancelled.", self.strip + 1)
                 return
             self.baseline = self.position
             self.touch(True)
-            LOG.info("Fader 1 touched. Sending a 6 s down/up/down/up sequence.")
+            LOG.info("Fader %d touched. Sending a 6 s down/up/down/up sequence.", self.strip + 1)
 
         elapsed = now - self.start_at
         if elapsed >= 6.0:
             self.move(self.baseline)
             self.cancel()
-            LOG.info("Fader 1 released. Verify the Volume lane in Pro Tools.")
+            LOG.info("Fader %d released. Verify the Volume lane in Pro Tools.", self.strip + 1)
             return
 
         # Two triangular dips. Keep positions at or below the observed baseline.

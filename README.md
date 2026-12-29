@@ -137,7 +137,7 @@ Os dois WAV foram exportados pelo Pro Tools para a mesma saída, a 48 kHz e 24 b
 | True peak | −8,18 dBTP | −5,70 dBTP |
 | Loudness Range | 4,49 LU | 4,60 LU |
 
-O controlo está calibrado para uma pista de áudio no primeiro fader HUI. A medição do Master Fader dá o loudness da soma. Para escolher intervenções numa sessão com várias pistas, são necessárias medições por fonte e critérios de mistura definidos com o Koe.
+A primeira experiência usou a calibração do primeiro fader HUI. A medição do Master Fader dá o loudness da soma. Para analisar uma voz numa sessão com várias pistas de áudio, isola a pista durante a passagem.
 
 ## Prévia de nivelamento de voz com alvo integrado
 
@@ -151,11 +151,13 @@ A prévia ajusta a curva inteira a partir de novas medições do WAV renderizado
 
 Nos 90 segundos da entrevista, o integrado passou de **−25,52 para −23,00 LUFS**. A gama de loudness original foi **4,49 LU**, a primeira prévia ficou em **3,39 LU** e a revisão com movimentos mais suaves ficou em **3,89 LU**. Nesta revisão, o ganho variou entre **+1,44 e +4,48 dB** e o true peak ficou em **−4,60 dBTP**.
 
-Para escrever a prévia numa sessão descartável, prepara o mesmo áudio a partir do início na primeira pista HUI, com **Touch**, sem automação anterior e com o medidor ativo no Master Fader. Usa `--curve` para enviar a curva pelo fader à medida que o medidor reporta a posição em amostras. A duração vem do último ponto do CSV. O script valida a escala HUI e guarda a automação depois de parar a reprodução.
+Para escrever a prévia numa sessão descartável, prepara o mesmo áudio a partir do início na pista pretendida, com **Touch** e sem automação anterior. Mantém as outras pistas de áudio silenciadas e em **Read** e o medidor ativo no Master Fader. As pistas devem estar visíveis e ativas e caber no primeiro banco HUI. `--track` identifica a pista pelo nome e `--curve` envia a curva à medida que o medidor reporta a posição em amostras. A duração vem do último ponto do CSV. Antes de guardar, o script verifica que a pista escolhida recebeu automação e que o estado de automação das restantes pistas do ensaio se manteve.
 
 ```powershell
-& $ptslPython .\closed_loop.py run $proToolsId --session '.\Teste Curva de Voz\Teste Curva de Voz.ptx' `
+& $ptslPython .\closed_loop.py run $proToolsId --session '.\Teste Segunda Pista\Teste Segunda Pista.ptx' --track 'Sinal de teste' `
   --calibration '.\Teste Correcao LUFS\Calibracao HUI.json' --curve '.\Teste Voz\Voz nivelada -23 suave.csv'
 ```
 
 Na passagem pelo Pro Tools Intro, enviámos **394 posições distintas ao fader** e o Pro Tools gravou a curva. Retirámos o PatchWork, guardámos e reabrimos a sessão e confirmámos a automação nativa na pista. A exportação de 90 segundos ficou em **−23,08 LUFS integrados**, **3,86 LU** de gama de loudness e **−4,78 dBTP**. Em blocos de voz de 100 ms, a diferença absoluta média de nível entre a prévia e a exportação do Pro Tools foi **0,10 dB**.
+
+Repetimos o teste com a voz na segunda pista e um tom silenciado na primeira. A seleção pelo nome enviou a curva pelo segundo fader HUI. Depois de reabrir a sessão sem o PatchWork, apenas a segunda pista tinha automação. A exportação ficou em **−23,08 LUFS integrados**, **3,87 LU** de gama de loudness e **−4,78 dBTP**.
